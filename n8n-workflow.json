@@ -1,0 +1,454 @@
+{
+  "name": "YouTube Shorts AI Agent Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "recurrence": "everyDay",
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "Daily Schedule Trigger",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        -200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Generate random topic for YouTube Shorts\nconst topics = [\n  'Amazing Nature Facts',\n  'Space Discoveries',\n  'Historical Events',\n  'Science Breakthroughs',\n  'Wildlife Behavior',\n  'Ocean Mysteries',\n  'Ancient Civilizations',\n  'Technology Tips',\n  'Health Benefits',\n  'Astronomy Phenomena'\n];\n\nconst randomTopic = topics[Math.floor(Math.random() * topics.length)];\n\nreturn [\n  {\n    json: {\n      topic: randomTopic,\n      timestamp: new Date().toISOString(),\n      duration: '60',\n      contentType: 'educational'\n    }\n  }\n];"
+      },
+      "id": "Generate Content Topic",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "apiKey": "{{env.GEMINI_API_KEY}}",
+        "endpoint": "generateContent",
+        "content": "Create a compelling YouTube Shorts script (max 60 seconds) about: {{$json.topic}}\nRequirements:\n- Hook in first 3 seconds\n- Clear, concise language\n- Engaging transitions\n- Call-to-action at the end\n- Include visual descriptions for video creation\n\nReturn JSON format:\n{\n  \"script\": \"Full script text\",\n  \"visualDescriptions\": [\"Visual 1\", \"Visual 2\"],\n  \"keywords\": [\"keyword1\", \"keyword2\"],\n  \"voiceStyle\": \"energetic|calm|serious\"\n}",
+        "model": "gemini-pro"
+      },
+      "id": "Generate Script with Gemini",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        0
+      ],
+      "onError": "continueErrorHandling"
+    },
+    {
+      "parameters": {
+        "functionCode": "try {\n  const scriptResponse = $json;\n  \n  // Parse Gemini response\n  let scriptData;\n  try {\n    scriptData = JSON.parse(scriptResponse.candidates[0].content.parts[0].text);\n  } catch (e) {\n    // Fallback parsing if JSON not properly formatted\n    scriptData = {\n      script: scriptResponse.candidates[0].content.parts[0].text,\n      visualDescriptions: ['Visual content'],\n      keywords: ['content'],\n      voiceStyle: 'energetic'\n    };\n  }\n  \n  return [{\n    json: {\n      script: scriptData.script,\n      visualDescriptions: scriptData.visualDescriptions,\n      keywords: scriptData.keywords,\n      voiceStyle: scriptData.voiceStyle\n    }\n  }];\n} catch (error) {\n  throw new Error(`Script generation parsing failed: ${error.message}`);\n}"
+      },
+      "id": "Parse Script Response",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "apiKey": "{{env.PEXELS_API_KEY}}",
+        "endpoint": "GET",
+        "url": "https://api.pexels.com/v1/search?query={{$json.keywords[0]}}&per_page=5&page=1",
+        "options": {}
+      },
+      "id": "Fetch Images from Pexels",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1000,
+        0
+      ],
+      "onError": "continueErrorHandling"
+    },
+    {
+      "parameters": {
+        "functionCode": "const pexelsData = $json;\nconst downloadUrls = [];\n\nif (pexelsData.photos && pexelsData.photos.length > 0) {\n  // Select images from response\n  pexelsData.photos.slice(0, 3).forEach((photo, index) => {\n    downloadUrls.push({\n      url: photo.src.large,\n      id: photo.id,\n      photographer: photo.photographer,\n      description: photo.alt || `Stock image ${index + 1}`\n    });\n  });\n}\n\nreturn [{\n  json: {\n    images: downloadUrls,\n    totalImages: downloadUrls.length\n  }\n}];"
+      },
+      "id": "Process Image URLs",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "apiKey": "{{env.EDGETTS_API_KEY}}",
+        "endpoint": "POST",
+        "url": "https://api.edge-tts-service.com/v1/synthesize",
+        "body": "{\n  \"text\": \"{{$json.script}}\",\n  \"voice\": \"en-US-AriaNeural\",\n  \"rate\": 1.0,\n  \"pitch\": 0,\n  \"style\": \"{{$json.voiceStyle}}\",\n  \"format\": \"audio/mpeg\"\n}",
+        "options": {}
+      },
+      "id": "Generate Voice with Edge-TTS",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        400,
+        300
+      ],
+      "onError": "continueErrorHandling"
+    },
+    {
+      "parameters": {
+        "functionCode": "// Create FFmpeg command for video composition\nconst images = $node['Process Image URLs'].json.images;\nconst script = $node['Parse Script Response'].json.script;\nconst voiceFile = '/tmp/voice.mp3';\nconst outputFile = '/tmp/shorts_video.mp4';\n\n// Calculate timing\nconst durationPerImage = 60 / images.length;\nconst imageFiles = images.map((img, i) => `/tmp/image_${i}.jpg`).join('|');\n\n// FFmpeg filter complex for image transitions\nconst filterComplex = `\n  [0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2[v0];\n  [v0]fade=t=in:st=0:d=1,fade=t=out:st=${durationPerImage-1}:d=1[v1];\n  [v1][1:a]concat=n=${images.length}:v=1:a=0[vout];\n  [vout][1:a]overlay=0:0[final]\n`.trim();\n\nreturn [{\n  json: {\n    ffmpegCommand: [\n      '-loop', '1',\n      '-i', imageFiles,\n      '-i', voiceFile,\n      '-filter_complex', filterComplex,\n      '-c:v', 'libx264',\n      '-c:a', 'aac',\n      '-y',\n      outputFile\n    ],\n    imageCount: images.length,\n    durationPerImage: durationPerImage,\n    outputPath: outputFile,\n    voicePath: voiceFile\n  }\n}];"
+      },
+      "id": "Generate FFmpeg Command",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        700,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "commands": [
+          {\n            "command": "cd /tmp && ffmpeg {{$json.ffmpegCommand.join(' ')}}"
+          }
+        ]
+      },
+      "id": "Execute FFmpeg Video Creation",
+      "name": "Execute Command",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1000,
+        300
+      ],
+      "onError": "continueErrorHandling"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "youtube",
+        "operation": "upload",
+        "title": "{{$node['Generate Content Topic'].json.topic}} - {{now.format('YYYY-MM-DD')}}",
+        "description": "Amazing {{$node['Generate Content Topic'].json.topic}}\\n\\n✨ Subscribe for more daily shorts!\\n\\nKeywords: {{$node['Parse Script Response'].json.keywords.join(', ')}}",
+        "categoryId": "27",
+        "privacy": "public",
+        "tags": "{{$node['Parse Script Response'].json.keywords.join(',')}}",
+        "videoFile": "/tmp/shorts_video.mp4",
+        "options": {
+          "madeForKids": false,
+          "notifySubscribers": true,
+          "onBehalfOfContentOwner": ""
+        }
+      },
+      "id": "Upload to YouTube",
+      "name": "YouTube",
+      "type": "n8n-nodes-base.youtube",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        300
+      ],
+      "onError": "continueErrorHandling"
+    },
+    {
+      "parameters": {
+        "functionCode": "return [{\n  json: {\n    uploadStatus: 'success',\n    videoId: $json.id,\n    publishedAt: new Date().toISOString(),\n    url: `https://youtube.com/shorts/${$json.id}`,\n    topic: $node['Generate Content Topic'].json.topic\n  }\n}];"
+      },
+      "id": "Log Success",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        1600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const errorMessage = $json.message || 'Unknown error occurred';\nconst errorNode = $executionData.lastNodeExecuted;\n\nreturn [{\n  json: {\n    error: true,\n    message: errorMessage,\n    failedNode: errorNode,\n    timestamp: new Date().toISOString(),\n    topic: $node['Generate Content Topic']?.json?.topic || 'Unknown',\n    retryable: true\n  }\n}];"
+      },
+      "id": "Error Handler",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        600
+      ],
+      "onError": "continueErrorHandling"
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "apiKey": "{{env.SLACK_WEBHOOK_URL}}",
+        "endpoint": "POST",
+        "url": "{{env.SLACK_WEBHOOK_URL}}",
+        "body": "{\n  \"text\": \"❌ YouTube Shorts Workflow Error\",\n  \"attachments\": [\n    {\n      \"color\": \"danger\",\n      \"fields\": [\n        {\n          \"title\": \"Error\",\n          \"value\": \"{{$json.message}}\",\n          \"short\": false\n        },\n        {\n          \"title\": \"Failed Node\",\n          \"value\": \"{{$json.failedNode}}\",\n          \"short\": true\n        },\n        {\n          \"title\": \"Topic\",\n          \"value\": \"{{$json.topic}}\",\n          \"short\": true\n        },\n        {\n          \"title\": \"Timestamp\",\n          \"value\": \"{{$json.timestamp}}\",\n          \"short\": true\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "Send Slack Alert",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "apiKey",
+        "apiKey": "{{env.SLACK_WEBHOOK_URL}}",
+        "endpoint": "POST",
+        "url": "{{env.SLACK_WEBHOOK_URL}}",
+        "body": "{\n  \"text\": \"✅ YouTube Shorts Published Successfully\",\n  \"attachments\": [\n    {\n      \"color\": \"good\",\n      \"fields\": [\n        {\n          \"title\": \"Topic\",\n          \"value\": \"{{$json.topic}}\",\n          \"short\": true\n        },\n        {\n          \"title\": \"Video ID\",\n          \"value\": \"{{$json.videoId}}\",\n          \"short\": true\n        },\n        {\n          \"title\": \"URL\",\n          \"value\": \"{{$json.url}}\",\n          \"short\": false\n        },\n        {\n          \"title\": \"Published At\",\n          \"value\": \"{{$json.publishedAt}}\",\n          \"short\": true\n        }\n      ]\n    }\n  ]\n}",
+        "options": {}
+      },
+      "id": "Send Success Notification",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1900,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Cleanup temporary files\nconst fs = require('fs');\nconst path = require('path');\nconst tmpDir = '/tmp';\n\nconst filesToDelete = [\n  'voice.mp3',\n  'shorts_video.mp4'\n];\n\nfilesToDelete.forEach(file => {\n  const filePath = path.join(tmpDir, file);\n  try {\n    if (fs.existsSync(filePath)) {\n      fs.unlinkSync(filePath);\n    }\n  } catch (e) {\n    console.log(`Could not delete ${file}: ${e.message}`);\n  }\n});\n\n// Delete image files\nfor (let i = 0; i < 10; i++) {\n  const imgPath = path.join(tmpDir, `image_${i}.jpg`);\n  try {\n    if (fs.existsSync(imgPath)) {\n      fs.unlinkSync(imgPath);\n    }\n  } catch (e) {\n    // Silently fail for non-existent files\n  }\n}\n\nreturn [{\n  json: {\n    cleaned: true,\n    message: 'Temporary files cleaned up'\n  }\n}];"
+      },
+      "id": "Cleanup Temp Files",
+      "name": "Function",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate Content Topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Content Topic": {
+      "main": [
+        [
+          {
+            "node": "Generate Script with Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Script with Gemini": {
+      "main": [
+        [
+          {
+            "node": "Parse Script Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Script Response": {
+      "main": [
+        [
+          {
+            "node": "Fetch Images from Pexels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Images from Pexels": {
+      "main": [
+        [
+          {
+            "node": "Process Image URLs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Image URLs": {
+      "main": [
+        [
+          {
+            "node": "Generate FFmpeg Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Script Response": {
+      "main": [
+        [
+          {
+            "node": "Generate Voice with Edge-TTS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Voice with Edge-TTS": {
+      "main": [
+        [
+          {
+            "node": "Generate FFmpeg Command",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate FFmpeg Command": {
+      "main": [
+        [
+          {
+            "node": "Execute FFmpeg Video Creation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute FFmpeg Video Creation": {
+      "main": [
+        [
+          {
+            "node": "Upload to YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to YouTube": {
+      "main": [
+        [
+          {
+            "node": "Log Success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Success": {
+      "main": [
+        [
+          {
+            "node": "Send Success Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Success Notification": {
+      "main": [
+        [
+          {
+            "node": "Cleanup Temp Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "timezone": "UTC"
+  },
+  "description": "Complete YouTube Shorts AI Agent Workflow\n\nFeatures:\n- Daily scheduling at 9 AM UTC\n- Gemini API for intelligent script generation\n- Pexels API for royalty-free images\n- Edge-TTS for natural voice synthesis\n- FFmpeg for professional video composition\n- YouTube API for automated uploads\n- Comprehensive error handling with Slack notifications\n- Automatic cleanup of temporary files\n\nRequired Environment Variables:\n- GEMINI_API_KEY: Google Gemini API key\n- PEXELS_API_KEY: Pexels API key\n- EDGETTS_API_KEY: Edge-TTS service API key\n- SLACK_WEBHOOK_URL: Slack webhook for notifications\n- YouTube OAuth2 credentials in n8n",
+  "versionId": "2025-12-29-v1"
+}
